@@ -694,6 +694,10 @@ async def create_finding(
     details: Annotated[Optional[dict[str, Any]], Field(description=(
         "Level-specific details. Web findings need {\"affected_endpoints\": "
         "[\"https://host/path\"]} (plus optional request/response)."))] = None,
+    custom_fields: Annotated[Optional[dict[str, Any]], Field(description=(
+        "Org-specific custom fields, e.g. "
+        "{\"category\": \"Business Logic Testing\", \"new_repeat_obs\": \"New Observation\", "
+        "\"attributing_factor\": \"Coding Error\", \"short_recommendation\": \"…\"}."))] = None,
 ) -> dict[str, Any]:
     """Report a new finding against one or more assets."""
     lvl = _rev(FINDING_LEVEL)[level]
@@ -705,7 +709,8 @@ async def create_finding(
         "severity": _rev(SEVERITY)[severity] if severity else None, "assets": asset_ids,
         "mitigation": mitigation, "steps": steps_to_reproduce, "evidence": evidence,
         "cves": cve, "cwes": cwe, "tags": tags, "engagement": engagement_id,
-        "cvssV3": cvss_v3}
+        "cvssV3": cvss_v3,
+        "customFields": json.dumps(custom_fields) if custom_fields else None}
     if lvl == 2:
         # Web.request / Web.response are non-null text columns the serializer requires
         details = {"request": "", "response": "", **(details or {})}
@@ -895,7 +900,10 @@ async def update_engagement(
     }
     p = (await api.graphql(Q.UPDATE_ENGAGEMENT, variables,
                            op="updateEngagement"))["updateEngagement"] or {}
-    return {"updated": _engagement(p.get("engagement"))}
+    eng = p.get("engagement")
+    if isinstance(eng, list):
+        eng = eng[0] if eng else None
+    return {"updated": _engagement(eng)}
 
 
 @tool(WRITE, "Comment on an engagement")

@@ -104,13 +104,14 @@ mutation BugCreate($org: UUID!, $title: String!, $description: String!, $level: 
     $severity: Int, $assets: [Int], $mitigation: String, $steps: String,
     $evidence: String, $cves: [String], $cwes: [Int], $tags: [String],
     $engagement: String, $web: JSONString, $code: JSONString, $mobile: JSONString,
-    $network: JSONString, $cloud: JSONString, $package: JSONString, $cvssV3: Float) {{
+    $network: JSONString, $cloud: JSONString, $package: JSONString, $cvssV3: Float,
+    $customFields: JSONString) {{
   bugCreate(organizationId: $org, title: $title, description: $description,
       bugLevel: $level, severity: $severity, selectedAssets: $assets,
       mitigation: $mitigation, stepsToReproduce: $steps, evidence: $evidence,
       cveList: $cves, cweList: $cwes, tags: $tags, engagementId: $engagement,
       web: $web, code: $code, mobile: $mobile, network: $network, cloud: $cloud,
-      package: $package, cvssV3: $cvssV3) {{
+      package: $package, cvssV3: $cvssV3, customFields: $customFields) {{
     bug {{ {BUG_LIST} }}
   }}
 }}"""
