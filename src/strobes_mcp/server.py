@@ -13,8 +13,10 @@ import functools
 import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin
 from typing import Annotated, Any, Literal, Optional
@@ -536,6 +538,36 @@ def _template(t: dict[str, Any] | None) -> dict[str, Any]:
     return render.compact(out)
 
 
+HTML_LIMIT = 20000
+_NOISE = re.compile(r"<(style|script)\b.*?</\1\s*>", re.S | re.I)
+_DATA_URI = re.compile(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=\s]+")
+
+
+class _Text(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.parts.append(" ".join(data.split()))
+
+
+def _clipped(text: str) -> dict[str, Any]:
+    return {"truncated": len(text) > HTML_LIMIT, "content": render.truncate(text, HTML_LIMIT)}
+
+
+def _template_markup(html: str) -> str:
+    return _DATA_URI.sub("data:…", _NOISE.sub("", html)).strip()
+
+
+def _page_text(html: str) -> str:
+    parser = _Text()
+    parser.feed(_NOISE.sub("", html))
+    parser.close()
+    return "\n".join(parser.parts)
+
+
 def _comment(c: dict[str, Any] | None) -> dict[str, Any]:
     if not c:
         return {}
@@ -989,7 +1021,8 @@ async def list_report_templates(
 async def get_report_template(
     ctx: Context,
     template_id: TemplateId,
-    include_html: Annotated[bool, Field(description="Include the template's HTML.")] = False,
+    include_html: Annotated[bool, Field(description=(
+        "Include the template's HTML markup (styles and embedded fonts removed)."))] = False,
 ) -> dict[str, Any]:
     """Get one report template: its name, type and custom fields (and HTML for custom
     templates)."""
@@ -1007,7 +1040,9 @@ async def get_report_template(
         raise ToolError(f"Report template {template_id} not found (or not visible to you).")
     out = _template(rows[0])
     if include_html and rows[0].get("html"):
-        out["html"] = render.truncate(rows[0]["html"], 20000)
+        clipped = _clipped(_template_markup(rows[0]["html"]))
+        out["html"] = clipped["content"]
+        out["html_truncated"] = clipped["truncated"]
     return out
 
 
@@ -1020,16 +1055,17 @@ async def preview_report(
     asset_query: AssetQuery = None,
     custom_data: CustomData = None,
 ) -> dict[str, Any]:
-    """Render a report as HTML without generating or saving it, to check its content
-    before calling `generate_report`."""
+    """Render a report without generating or saving it and return its text (title,
+    summary, findings), to check its content before calling `generate_report`."""
     api = SESSION.api(ctx)
     html = (await api.graphql(Q.PREVIEW_REPORT, {
         "org": api.profile.org_id, "template": template_id, "name": report_name,
         "q": finding_query, "aq": asset_query,
         "custom": json.dumps(custom_data) if custom_data is not None else None},
         op="previewReport", timeout=300)).get("previewReport") or ""
-    return {"template_id": template_id, "html": render.truncate(html, 20000),
-            "html_length": len(html)}
+    clipped = _clipped(_page_text(html))
+    return {"template_id": template_id, "text": clipped["content"],
+            "truncated": clipped["truncated"], "html_length": len(html)}
 
 
 @tool(WRITE, "Generate a report")

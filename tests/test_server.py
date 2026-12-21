@@ -307,3 +307,29 @@ async def test_report_permission_error_surfaces(signed_in):
         "You don't have permission to perform this action. Required permission: REPORT_WRITE.")}]}}))
     res, text = await call("generate_report", template_id=0, report_name="x")
     assert res.isError and "REPORT_WRITE" in text
+
+
+FONT = "@font-face{src:url(data:font/woff2;base64," + "A" * 300000 + ")}"
+
+
+@respx.mock
+async def test_preview_report_returns_text_not_fonts(signed_in):
+    page = (f"<meta charset='utf-8'><style>{FONT}</style><script>var x = 1;</script>"
+            "<h1>Executive Summary</h1><p>Open criticals:&nbsp;<b>12</b></p>"
+            "<table><tr><td>SQL injection</td></tr></table>")
+    respx.post(GQL).mock(side_effect=gql_router({"previewReport(": {"data": {"previewReport": page}}}))
+    _, out = await call("preview_report", template_id=-7, report_name="x")
+    assert out["text"] == "Executive Summary\nOpen criticals:\n12\nSQL injection"
+    assert out["truncated"] is False and out["html_length"] == len(page)
+
+
+@respx.mock
+async def test_template_html_drops_styles_and_embedded_fonts(signed_in):
+    html = (f"<style>{FONT}</style><img src=\"data:image/png;base64,{'B' * 5000}\">"
+            "<h1>{{ report_name }}</h1>{% for b in bugs %}<p>{{ b.title }}</p>{% endfor %}")
+    respx.post(GQL).mock(side_effect=gql_router({"allTemplates(": {"data": {"allTemplates": {
+        "objects": [{"id": "5", "templateName": "Acme", "html": html}]}}}}))
+    _, out = await call("get_report_template", template_id=5, include_html=True)
+    assert out["html"] == ('<img src="data:…"><h1>{{ report_name }}</h1>'
+                           "{% for b in bugs %}<p>{{ b.title }}</p>{% endfor %}")
+    assert out["html_truncated"] is False
