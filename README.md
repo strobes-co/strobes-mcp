@@ -8,6 +8,8 @@ Claude Desktop, or any other MCP host:
   severity**
 - explore **assets** (exposure, sensitivity, risk) and **engagements**
 - create assets, findings and engagements, and comment on them
+- **generate reports** from built-in or custom templates, preview them, and get download
+  links
 
 Sign-in is a **browser approval, like `strobes login`**. You don't paste API keys, and one
 login covers this server, [strobes-agents-mcp](https://github.com/strobes-co/strobes-agents-mcp)
@@ -99,6 +101,7 @@ Other commands: `strobes-mcp status` checks who you are and tests the connection
 | Findings | `list_findings`, `get_finding`, `create_finding`, `update_findings`, `add_finding_comment`, `list_comments` |
 | Assets | `list_assets`, `get_asset`, `create_asset` |
 | Engagements | `list_engagements`, `create_engagement`, `add_engagement_comment` |
+| Reports | `list_report_templates`, `get_report_template`, `preview_report`, `generate_report`, `list_reports`, `get_report` |
 
 Prompts: `triage_findings(scope)` and `asset_risk_summary(asset)`.
 

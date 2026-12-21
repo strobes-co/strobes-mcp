@@ -1,9 +1,9 @@
 ---
 name: strobes
-description: Search, triage and manage Strobes assets, findings (vulnerabilities) and engagements through the strobes MCP server. Use when the user asks about their security findings or exposure in Strobes — "show my critical findings", "what's exploitable on prod", "triage these vulns", "mark 42 as resolved / accepted risk", "which assets are internet-facing", "create a finding/asset/engagement", "comment on this finding", "sign in to Strobes".
+description: Search, triage and manage Strobes assets, findings (vulnerabilities), engagements and reports through the strobes MCP server. Use when the user asks about their security findings or exposure in Strobes — "show my critical findings", "what's exploitable on prod", "triage these vulns", "mark 42 as resolved / accepted risk", "which assets are internet-facing", "create a finding/asset/engagement", "comment on this finding", "generate a report / list report templates / download the report", "sign in to Strobes".
 ---
 
-# Strobes (assets, findings, engagements)
+# Strobes (assets, findings, engagements, reports)
 
 Tools come from the `strobes` MCP server (Strobes public API). For AI agents and
 workspaces, use the companion `strobes-agents` server.
@@ -45,6 +45,17 @@ Tools take and return names (`"accepted_risk"`, `"critical"`), not numbers.
   `details={"affected_endpoints": ["https://host/path"]}` (request/response optional).
 - `create_asset(name, type, url|hostname|ipaddress, sensitivity, exposure, tags)`.
 - `create_engagement(...)`, `add_finding_comment`, `add_engagement_comment`, `list_comments`.
+
+## Reports
+- `list_report_templates()` lists built-in templates (ids <= 0, e.g. -7 Executive Summary)
+  and the org's custom ones; `get_report_template(id)` shows a template's custom fields.
+- `preview_report(template_id, report_name, finding_query?, asset_query?)` renders HTML
+  without saving anything; use it to check content before generating.
+- `generate_report(...)` is a write: confirm the template, name and finding/asset scope
+  with the user first. It returns an `export_id` right away; the report renders in the
+  background. Poll `get_report(export_id)` until `status` is `finished` (or `failed`), then
+  give the user `download_url`. If the org enforces report passwords, pass `password`.
+- `list_reports(search_query?)` lists existing reports, newest first.
 
 ## Guidance
 - Asset and finding ids are numbers; engagement ids are UUIDs.

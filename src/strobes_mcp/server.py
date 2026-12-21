@@ -13,9 +13,12 @@ import functools
 import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin
 from typing import Annotated, Any, Literal, Optional
 
 import httpx
@@ -52,6 +55,9 @@ strings, relations use dots, no `like`. Codes: severity 1=info…5=critical; fin
 
 Changes are real: `update_findings` applies to EVERY finding its query matches —
 check the match with `list_findings` first and confirm with the user.
+
+Reports: pick a template with `list_report_templates`, then `generate_report` returns an
+`export_id`; poll `get_report` until status is finished and share its `download_url`.
 """
 
 RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True,
@@ -426,6 +432,7 @@ SENSITIVITY = {0: "none", 1: "low", 2: "medium", 3: "high", 4: "critical"}
 EXPOSURE = {1: "high", 2: "medium", 3: "low"}
 ENGAGEMENT_STATE = {1: "new", 2: "in_progress", 4: "completed", 5: "retest_requested",
                     6: "finished", 7: "on_hold"}
+REPORT_STATUS = {0: "pending", 1: "in_progress", 2: "finished", 3: "failed"}
 
 SeverityName = Literal["info", "low", "medium", "high", "critical"]
 StateName = Literal["new", "active", "resolved", "duplicate", "not_applicable", "committed",
@@ -503,6 +510,62 @@ def _engagement(e: dict[str, Any] | None) -> dict[str, Any]:
         out["assigned_to"] = [_user_name(u) for u in assignees if _user_name(u)]
     out["created_by"] = _user_name(e.get("createdBy"))
     return render.compact(out)
+
+
+def _report(r: dict[str, Any] | None, web_url: str) -> dict[str, Any]:
+    if not r:
+        return {}
+    out = render.snake_keys(r)
+    out["status"] = _label(REPORT_STATUS, r.get("status"))
+    out.pop("user", None)
+    out["created_by"] = _user_name(r.get("user"))
+    template = r.get("template") or {}
+    out["template"] = template.get("templateName")
+    out["template_id"] = template.get("id")
+    file = out.pop("file", None)
+    out["download_url"] = urljoin(web_url + "/", file) if file else None
+    return render.compact(out)
+
+
+def _template(t: dict[str, Any] | None) -> dict[str, Any]:
+    if not t:
+        return {}
+    out = render.snake_keys(t)
+    if "name" in out:
+        out["template_name"] = out.pop("name")
+    out.pop("html", None)
+    out["built_in"] = int(out.get("id") or 0) <= 0
+    return render.compact(out)
+
+
+HTML_LIMIT = 20000
+_NOISE = re.compile(r"<(style|script)\b.*?</\1\s*>", re.S | re.I)
+_DATA_URI = re.compile(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=\s]+")
+
+
+class _Text(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.parts.append(" ".join(data.split()))
+
+
+def _clipped(text: str) -> dict[str, Any]:
+    return {"truncated": len(text) > HTML_LIMIT, "content": render.truncate(text, HTML_LIMIT)}
+
+
+def _template_markup(html: str) -> str:
+    return _DATA_URI.sub("data:…", _NOISE.sub("", html)).strip()
+
+
+def _page_text(html: str) -> str:
+    parser = _Text()
+    parser.feed(_NOISE.sub("", html))
+    parser.close()
+    return "\n".join(parser.parts)
 
 
 def _comment(c: dict[str, Any] | None) -> dict[str, Any]:
@@ -910,6 +973,162 @@ async def add_engagement_comment(
                                                      "eng": engagement_id, "comment": comment},
                            op="addEngagementComment"))["addEngagementComment"] or {}
     return {"comment": _comment(p.get("comment"))}
+
+
+TemplateId = Annotated[int, Field(description=(
+    "Template id from `list_report_templates`; built-in templates have ids <= 0."))]
+FindingQuery = Annotated[Optional[str], Field(description=(
+    "DjangoQL filter choosing the findings in the report, e.g. 'severity = 5 and "
+    "state in (0, 1)'. Omit for every finding you can see."))]
+AssetQuery = Annotated[Optional[str], Field(description=(
+    "DjangoQL filter choosing the assets in the report, e.g. 'asset_tags = \"prod\"'."))]
+CustomData = Annotated[Optional[dict[str, Any]], Field(description=(
+    "Values for the template's custom fields, as {'custom': {field: value}}."))]
+
+
+async def _built_in_templates(api: StrobesAPI) -> list[dict[str, Any]]:
+    data = await api.graphql(Q.DEFAULT_TEMPLATES, {"org": api.profile.org_id},
+                             op="defaultTemplates")
+    return [_template(t) for t in data.get("defaultTemplates") or []]
+
+
+@tool(RO, "List report templates")
+async def list_report_templates(
+    ctx: Context,
+    search_query: Annotated[Optional[str], Field(description=(
+        "DjangoQL filter on custom templates, e.g. 'template_name ~ \"pentest\"'."))] = None,
+    include_built_in: Annotated[bool, Field(description=(
+        "Also list Strobes' built-in templates (first page only)."))] = True,
+    page: Page = 1,
+    page_size: PageSize = 25,
+) -> dict[str, Any]:
+    """List the report templates you can generate reports from: Strobes' built-in
+    templates and the organization's custom ones."""
+    api = SESSION.api(ctx)
+    node = (await api.graphql(Q.TEMPLATES, {"org": api.profile.org_id, "q": search_query,
+                                            "page": page, "size": page_size},
+                              op="allTemplates"))["allTemplates"] or {}
+    out: dict[str, Any] = {"custom": [_template(t) for t in node.get("objects") or []],
+                           "custom_total": node.get("totalCount"), "page": page}
+    if include_built_in and page == 1:
+        out["built_in"] = await _built_in_templates(api)
+    if node.get("hasNext"):
+        out["next_page"] = page + 1
+    return out
+
+
+@tool(RO, "Get a report template")
+async def get_report_template(
+    ctx: Context,
+    template_id: TemplateId,
+    include_html: Annotated[bool, Field(description=(
+        "Include the template's HTML markup (styles and embedded fonts removed)."))] = False,
+) -> dict[str, Any]:
+    """Get one report template: its name, type and custom fields (and HTML for custom
+    templates)."""
+    api = SESSION.api(ctx)
+    if template_id <= 0:
+        for t in await _built_in_templates(api):
+            if t.get("id") == template_id:
+                return t
+        raise ToolError(f"No built-in report template with id {template_id}.")
+    rows = (await api.graphql(Q.TEMPLATE_DETAIL, {"org": api.profile.org_id,
+                                                  "id": template_id},
+                              op="allTemplates"))["allTemplates"] or {}
+    rows = rows.get("objects") or []
+    if not rows:
+        raise ToolError(f"Report template {template_id} not found (or not visible to you).")
+    out = _template(rows[0])
+    if include_html and rows[0].get("html"):
+        clipped = _clipped(_template_markup(rows[0]["html"]))
+        out["html"] = clipped["content"]
+        out["html_truncated"] = clipped["truncated"]
+    return out
+
+
+@tool(RO, "Preview a report")
+async def preview_report(
+    ctx: Context,
+    template_id: TemplateId,
+    report_name: Annotated[str, Field(min_length=1, description="Report title.")],
+    finding_query: FindingQuery = None,
+    asset_query: AssetQuery = None,
+    custom_data: CustomData = None,
+) -> dict[str, Any]:
+    """Render a report without generating or saving it and return its text (title,
+    summary, findings), to check its content before calling `generate_report`."""
+    api = SESSION.api(ctx)
+    html = (await api.graphql(Q.PREVIEW_REPORT, {
+        "org": api.profile.org_id, "template": template_id, "name": report_name,
+        "q": finding_query, "aq": asset_query,
+        "custom": json.dumps(custom_data) if custom_data is not None else None},
+        op="previewReport", timeout=300)).get("previewReport") or ""
+    clipped = _clipped(_page_text(html))
+    return {"template_id": template_id, "text": clipped["content"],
+            "truncated": clipped["truncated"], "html_length": len(html)}
+
+
+@tool(WRITE, "Generate a report")
+async def generate_report(
+    ctx: Context,
+    template_id: TemplateId,
+    report_name: Annotated[str, Field(min_length=1, description="Report title.")],
+    finding_query: FindingQuery = None,
+    asset_query: AssetQuery = None,
+    engagement_id: Annotated[Optional[str], Field(description=(
+        "Engagement UUID, for engagement reports."))] = None,
+    custom_data: CustomData = None,
+    password: Annotated[Optional[str], Field(description=(
+        "PDF password; required when the organization enforces report passwords."))] = None,
+) -> dict[str, Any]:
+    """Start generating a report from a template. It renders in the background: poll
+    `get_report` with the returned export_id until status is finished, then use its
+    download_url. The report also appears under Reports in Strobes."""
+    api = SESSION.api(ctx)
+    p = (await api.graphql(Q.GENERATE_REPORT, {
+        "org": api.profile.org_id, "template": template_id, "name": report_name,
+        "q": finding_query, "aq": asset_query, "engagement": engagement_id,
+        "custom": json.dumps(custom_data) if custom_data is not None else None,
+        "password": password}, op="generateReport"))["generateReport"] or {}
+    return render.compact({"export_id": p.get("exportId"), "status": "pending",
+                           "message": p.get("reports"),
+                           "password_protected": p.get("passwordRequired")})
+
+
+@tool(RO, "List reports")
+async def list_reports(
+    ctx: Context,
+    search_query: Annotated[Optional[str], Field(description=(
+        "DjangoQL filter, e.g. 'report_name ~ \"Q3\"'. Omit for all."))] = None,
+    page: Page = 1,
+    page_size: PageSize = 25,
+) -> dict[str, Any]:
+    """List generated reports you can see, newest first, with their status and download
+    links."""
+    api = SESSION.api(ctx)
+    node = (await api.graphql(Q.REPORTS, {"org": api.profile.org_id, "q": search_query,
+                                          "page": page, "size": page_size},
+                              op="allReports"))["allReports"] or {}
+    rows = [_report(r, api.profile.web_url) for r in node.get("objects") or []]
+    out: dict[str, Any] = {"reports": rows, "count": len(rows),
+                           "total": node.get("totalCount"), "page": page}
+    if node.get("hasNext"):
+        out["next_page"] = page + 1
+    return out
+
+
+@tool(RO, "Get a report")
+async def get_report(
+    ctx: Context,
+    export_id: Annotated[str, Field(description=(
+        "The report's export_id, from `generate_report` or `list_reports`."))],
+) -> dict[str, Any]:
+    """Get a report's status (pending, in_progress, finished, failed) and, once finished,
+    its download_url."""
+    api = SESSION.api(ctx)
+    r = (await api.graphql(Q.DOWNLOAD_REPORT, {"org": api.profile.org_id, "id": export_id},
+                           op="downloadReport"))["downloadReport"]
+    return _report(r, api.profile.web_url)
 
 
 # --------------------------------------------------------------------------

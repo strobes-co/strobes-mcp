@@ -8,7 +8,7 @@ import respx
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from strobes_mcp import server
-from conftest import GQL, ORG
+from conftest import GQL, ORG, TASK
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +49,10 @@ async def test_tool_catalog():
         by = {t.name: t.annotations for t in init_tools}
         assert by["list_findings"].readOnlyHint and not by["create_finding"].readOnlyHint
         assert by["update_findings"].destructiveHint
+        reports = {"list_report_templates", "get_report_template", "preview_report",
+                   "list_reports", "get_report"}
+        assert reports <= names and all(by[n].readOnlyHint for n in reports)
+        assert not by["generate_report"].readOnlyHint
         prompts = {p.name for p in (await s.list_prompts()).prompts}
         assert {"triage_findings", "asset_risk_summary"} <= prompts
 
@@ -225,3 +229,107 @@ async def test_session_tools_refuse_remote_clients(signed_in, monkeypatch):
 async def test_reference_is_offline():
     _, out = await call("strobes_reference")
     assert out["finding_state"]["3"] == "duplicate" and out["asset_exposure"]["1"] == "high"
+
+
+@respx.mock
+async def test_list_report_templates_merges_built_ins(signed_in):
+    seen = []
+    respx.post(GQL).mock(side_effect=gql_router({
+        "allTemplates(": {"data": {"allTemplates": {"totalCount": 1, "hasNext": False,
+                                                    "objects": [{"id": "12", "templateName": "Acme pentest",
+                                                                 "customFields": ["client"]}]}}},
+        "defaultTemplates(": {"data": {"defaultTemplates": [
+            {"id": 0, "name": "Technical Overview", "html": "", "type": 2, "custom_fields": []},
+            {"id": -7, "name": "Executive Summary", "html": "", "type": 4, "custom_fields": []}]}},
+    }, seen))
+    _, out = await call("list_report_templates", search_query='template_name ~ "acme"')
+    assert seen[0]["variables"]["q"] == 'template_name ~ "acme"'
+    assert out["custom"] == [{"id": "12", "template_name": "Acme pentest",
+                              "custom_fields": ["client"], "built_in": False}]
+    assert [(t["id"], t["template_name"], t["built_in"]) for t in out["built_in"]] == [
+        (0, "Technical Overview", True), (-7, "Executive Summary", True)]
+
+
+@respx.mock
+async def test_get_built_in_report_template(signed_in):
+    respx.post(GQL).mock(side_effect=gql_router({"defaultTemplates(": {"data": {"defaultTemplates": [
+        {"id": -7, "name": "Executive Summary", "html": "", "type": 4}]}}}))
+    _, out = await call("get_report_template", template_id=-7)
+    assert out["template_name"] == "Executive Summary"
+    res, text = await call("get_report_template", template_id=-99)
+    assert res.isError and "-99" in text
+
+
+@respx.mock
+async def test_generate_report_returns_export_id(signed_in):
+    seen = []
+    respx.post(GQL).mock(side_effect=gql_router({"generateReport(": {"data": {"generateReport": {
+        "reports": "Your report is getting generated.", "exportId": TASK,
+        "passwordRequired": False}}}}, seen))
+    _, out = await call("generate_report", template_id=-7, report_name="Q4 exec",
+                        finding_query="severity = 5", custom_data={"custom": {"client": "Acme"}})
+    v = seen[0]["variables"]
+    assert (v["template"], v["name"], v["q"]) == (-7, "Q4 exec", "severity = 5")
+    assert json.loads(v["custom"]) == {"custom": {"client": "Acme"}}
+    assert "aq" not in v and "password" not in v
+    assert out == {"export_id": TASK, "status": "pending",
+                   "message": "Your report is getting generated.", "password_protected": False}
+
+
+@respx.mock
+async def test_get_report_status_and_download_link(signed_in):
+    respx.post(GQL).mock(side_effect=gql_router({"downloadReport(": {"data": {"downloadReport": {
+        "id": "5", "reportName": "Q4 exec", "exportId": TASK, "status": "2",
+        "file": "/media/reports/q4.pdf", "hasPassword": False,
+        "user": {"email": "me@acme.test"}, "template": {"id": "-7", "templateName": "Executive Summary"}}}}}))
+    _, out = await call("get_report", export_id=TASK)
+    assert out["status"] == "finished" and out["created_by"] == "me@acme.test"
+    assert out["download_url"] == "https://acme.strobes.co/media/reports/q4.pdf"
+    assert (out["template"], out["template_id"]) == ("Executive Summary", "-7")
+
+
+@respx.mock
+async def test_list_reports_pending_has_no_link(signed_in):
+    seen = []
+    respx.post(GQL).mock(side_effect=gql_router({"allReports(": {"data": {"allReports": {
+        "totalCount": 3, "hasNext": True, "objects": [
+            {"id": "6", "reportName": "new", "exportId": TASK, "status": "0", "file": None}]}}}}, seen))
+    _, out = await call("list_reports", page_size=1)
+    assert seen[0]["variables"] == {"org": ORG, "page": 1, "size": 1}
+    r = out["reports"][0]
+    assert r["status"] == "pending" and "download_url" not in r
+    assert out["total"] == 3 and out["next_page"] == 2
+
+
+@respx.mock
+async def test_report_permission_error_surfaces(signed_in):
+    respx.post(GQL).mock(side_effect=gql_router({"generateReport(": {"errors": [{"message": (
+        "You don't have permission to perform this action. Required permission: REPORT_WRITE.")}]}}))
+    res, text = await call("generate_report", template_id=0, report_name="x")
+    assert res.isError and "REPORT_WRITE" in text
+
+
+FONT = "@font-face{src:url(data:font/woff2;base64," + "A" * 300000 + ")}"
+
+
+@respx.mock
+async def test_preview_report_returns_text_not_fonts(signed_in):
+    page = (f"<meta charset='utf-8'><style>{FONT}</style><script>var x = 1;</script>"
+            "<h1>Executive Summary</h1><p>Open criticals:&nbsp;<b>12</b></p>"
+            "<table><tr><td>SQL injection</td></tr></table>")
+    respx.post(GQL).mock(side_effect=gql_router({"previewReport(": {"data": {"previewReport": page}}}))
+    _, out = await call("preview_report", template_id=-7, report_name="x")
+    assert out["text"] == "Executive Summary\nOpen criticals:\n12\nSQL injection"
+    assert out["truncated"] is False and out["html_length"] == len(page)
+
+
+@respx.mock
+async def test_template_html_drops_styles_and_embedded_fonts(signed_in):
+    html = (f"<style>{FONT}</style><img src=\"data:image/png;base64,{'B' * 5000}\">"
+            "<h1>{{ report_name }}</h1>{% for b in bugs %}<p>{{ b.title }}</p>{% endfor %}")
+    respx.post(GQL).mock(side_effect=gql_router({"allTemplates(": {"data": {"allTemplates": {
+        "objects": [{"id": "5", "templateName": "Acme", "html": html}]}}}}))
+    _, out = await call("get_report_template", template_id=5, include_html=True)
+    assert out["html"] == ('<img src="data:…"><h1>{{ report_name }}</h1>'
+                           "{% for b in bugs %}<p>{{ b.title }}</p>{% endfor %}")
+    assert out["html_truncated"] is False

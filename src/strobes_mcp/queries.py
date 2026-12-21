@@ -154,3 +154,57 @@ mutation AddEngagementComment($org: UUID!, $eng: UUID!, $comment: String!) {{
     comment {{ {COMMENT} }}
   }}
 }}"""
+
+TEMPLATE = "id templateName mode type isActive isEditable customFields created updated"
+
+TEMPLATES = f"""
+query AllTemplates($org: UUID!, $id: Int, $q: String, $page: Int, $size: Int) {{
+  allTemplates(organizationId: $org, templateId: $id, searchQuery: $q, page: $page,
+               pageSize: $size) {{
+    totalCount hasNext objects {{ {TEMPLATE} }}
+  }}
+}}"""
+
+TEMPLATE_DETAIL = f"""
+query Template($org: UUID!, $id: Int) {{
+  allTemplates(organizationId: $org, templateId: $id, pageSize: 1) {{
+    objects {{ {TEMPLATE} html }}
+  }}
+}}"""
+
+DEFAULT_TEMPLATES = """
+query DefaultTemplates($org: UUID!) { defaultTemplates(organizationId: $org) }"""
+
+REPORT = """
+  id reportName exportId status file hasPassword created
+  user { email firstName lastName } template { id templateName }
+"""
+
+REPORTS = f"""
+query AllReports($org: UUID!, $q: String, $page: Int, $size: Int) {{
+  allReports(organizationId: $org, searchQuery: $q, page: $page, pageSize: $size) {{
+    totalCount hasNext objects {{ {REPORT} }}
+  }}
+}}"""
+
+DOWNLOAD_REPORT = f"""
+query DownloadReport($org: UUID!, $id: UUID!) {{
+  downloadReport(organizationId: $org, exportId: $id) {{ {REPORT} }}
+}}"""
+
+PREVIEW_REPORT = """
+query PreviewReport($org: UUID!, $template: Int!, $name: String!, $q: String, $aq: String,
+    $custom: JSONString) {
+  previewReport(organizationId: $org, templateId: $template, reportName: $name,
+                searchQuery: $q, assetSearchQuery: $aq, customData: $custom)
+}"""
+
+GENERATE_REPORT = """
+mutation GenerateReport($org: UUID!, $template: Int!, $name: String!, $q: String,
+    $aq: String, $engagement: UUID, $custom: JSONString, $password: String) {
+  generateReport(organizationId: $org, templateId: $template, reportName: $name,
+                 searchQuery: $q, assetSearchQuery: $aq, engagementId: $engagement,
+                 customData: $custom, password: $password) {
+    reports exportId passwordRequired
+  }
+}"""
