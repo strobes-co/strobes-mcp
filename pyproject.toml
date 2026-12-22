@@ -1,6 +1,6 @@
 [project]
 name = "strobes-mcp"
-version = "0.2.0"
+version = "1.1.0"
 description = "MCP server for Strobes: search and triage findings, manage assets and engagements from Claude Code, Cursor, Codex or any MCP host. Browser sign-in shared with the Strobes CLI."
 readme = "README.md"
 requires-python = ">=3.10"

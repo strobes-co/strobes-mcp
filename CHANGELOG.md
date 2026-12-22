@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+- **Reports**: `list_report_templates` (built-in and custom), `get_report_template`,
+  `preview_report`, `generate_report`, `list_reports` and `get_report` (status and download
+  link). `generate_report` returns the report's `export_id` so you can poll it. Needs a
+  Strobes release that has the public `allReports` and `defaultTemplates` queries and
+  `exportId` on `generateReport`.
+
 ## 0.2.0
 - **Browser sign-in** (`strobes-mcp login` / `strobes_login` tool), the same device flow as
   `strobes login`. Credentials are shared with the Strobes CLI and strobes-agents-mcp. Env vars
