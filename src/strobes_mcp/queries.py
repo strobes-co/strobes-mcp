@@ -26,7 +26,8 @@ BUG_DETAIL = BUG_LIST + """
   engagements { id name }
 """
 ENGAGEMENT = """
-  id engagementCustomId name state scheduledDate deliveryDate subscribedServices
+  id engagementCustomId name state parentState customStatus { id status }
+  scheduledDate deliveryDate subscribedServices
   isSelfManagedEngagement isAgenticAssessment engagementCompletion assessmentsCount
   assignees { email firstName lastName }
   createdBy { email firstName lastName }
@@ -104,13 +105,14 @@ mutation BugCreate($org: UUID!, $title: String!, $description: String!, $level: 
     $severity: Int, $assets: [Int], $mitigation: String, $steps: String,
     $evidence: String, $cves: [String], $cwes: [Int], $tags: [String],
     $engagement: String, $web: JSONString, $code: JSONString, $mobile: JSONString,
-    $network: JSONString, $cloud: JSONString, $package: JSONString, $cvssV3: Float) {{
+    $network: JSONString, $cloud: JSONString, $package: JSONString, $cvssV3: Float,
+    $customFields: JSONString) {{
   bugCreate(organizationId: $org, title: $title, description: $description,
       bugLevel: $level, severity: $severity, selectedAssets: $assets,
       mitigation: $mitigation, stepsToReproduce: $steps, evidence: $evidence,
       cveList: $cves, cweList: $cwes, tags: $tags, engagementId: $engagement,
       web: $web, code: $code, mobile: $mobile, network: $network, cloud: $cloud,
-      package: $package, cvssV3: $cvssV3) {{
+      package: $package, cvssV3: $cvssV3, customFields: $customFields) {{
     bug {{ {BUG_LIST} }}
   }}
 }}"""
@@ -142,8 +144,9 @@ mutation CreateEngagement($org: UUID, $name: String, $scheduled: Date, $delivery
 }}"""
 
 UPDATE_ENGAGEMENT = f"""
-mutation UpdateEngagement($org: UUID!, $id: UUID!, $state: Int) {{
-  updateEngagement(organizationId: $org, engagementId: $id, state: $state) {{
+mutation UpdateEngagement($org: UUID!, $id: UUID!, $state: Int, $customStatus: Int) {{
+  updateEngagement(organizationId: $org, engagementId: $id, state: $state,
+                   customStatus: $customStatus) {{
     engagement {{ {ENGAGEMENT} }}
   }}
 }}"""

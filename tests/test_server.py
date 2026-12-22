@@ -333,3 +333,37 @@ async def test_template_html_drops_styles_and_embedded_fonts(signed_in):
     assert out["html"] == ('<img src="data:…"><h1>{{ report_name }}</h1>'
                            "{% for b in bugs %}<p>{{ b.title }}</p>{% endfor %}")
     assert out["html_truncated"] is False
+
+
+@respx.mock
+async def test_engagements_report_custom_statuses(signed_in):
+    respx.post(GQL).mock(side_effect=gql_router({
+        "allEngagements(": {"data": {"allEngagements": {"totalCount": 3, "objects": [
+            {"id": "a", "state": 0, "parentState": 0, "customStatus": {"id": "11", "status": "Triage"}},
+            {"id": "b", "state": 0, "parentState": 2, "customStatus": {"id": "12", "status": "Waiting"}},
+            {"id": "c", "state": 4, "parentState": 0, "customStatus": None}]}}},
+    }))
+    _, out = await call("list_engagements")
+    a, b, c = out["engagements"]
+    assert (a["state"], a["custom_status_id"], a["parent_state"]) == ("Triage", 11, "open")
+    assert (b["state"], b["custom_status_id"], b["parent_state"]) == ("Waiting", 12, "on_hold")
+    assert c["state"] == "completed" and "custom_status_id" not in c
+    assert all("custom_status" not in e for e in out["engagements"])
+
+
+@respx.mock
+async def test_update_engagement_sets_custom_status_or_state(signed_in):
+    seen = []
+    respx.post(GQL).mock(side_effect=gql_router({
+        "updateEngagement(": {"data": {"updateEngagement": {"engagement": [
+            {"id": "e", "state": 0, "parentState": 0, "customStatus": {"id": "11", "status": "Triage"}}]}}},
+    }, seen))
+    _, out = await call("update_engagement", engagement_id=ORG, custom_status_id=11)
+    assert seen[-1]["variables"]["customStatus"] == 11 and "state" not in seen[-1]["variables"]
+    assert out["updated"]["state"] == "Triage" and out["updated"]["custom_status_id"] == 11
+    await call("update_engagement", engagement_id=ORG, state="on_hold")
+    assert seen[-1]["variables"]["state"] == 7 and "customStatus" not in seen[-1]["variables"]
+    for args in ({}, {"state": "new", "custom_status_id": 11}):
+        res, text = await call("update_engagement", engagement_id=ORG, **args)
+        assert res.isError and "exactly one" in text
+    assert len(seen) == 2
