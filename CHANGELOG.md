@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+- **Custom engagement statuses**: engagements in an org-defined custom status now return
+  its name as `state` and its `custom_status_id`, instead of a bare `0`; every engagement
+  also returns `parent_state` (`open`, `closed`, `on_hold`). `update_engagement` takes
+  `custom_status_id` as an alternative to `state` (strobes#11314).
+- **`create_finding` custom fields**: new `custom_fields` parameter for org-specific
+  finding fields (strobes#11309).
+- **`update_engagement`** handles the API returning the engagement wrapped in a list.
+
 ## 1.1.0
 - **Reports**: `list_report_templates` (built-in and custom), `get_report_template`,
   `preview_report`, `generate_report`, `list_reports` and `get_report` (status and download

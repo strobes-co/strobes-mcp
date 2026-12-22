@@ -1,6 +1,6 @@
 {
   "name": "strobes-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Search and triage Strobes findings, manage assets and engagements from Claude Code. Browser sign-in, no API keys to paste.",
   "author": { "name": "Strobes", "url": "https://strobes.co" },
   "homepage": "https://github.com/strobes-co/strobes-mcp",
