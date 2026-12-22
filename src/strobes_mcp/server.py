@@ -432,6 +432,7 @@ SENSITIVITY = {0: "none", 1: "low", 2: "medium", 3: "high", 4: "critical"}
 EXPOSURE = {1: "high", 2: "medium", 3: "low"}
 ENGAGEMENT_STATE = {1: "new", 2: "in_progress", 4: "completed", 5: "retest_requested",
                     6: "finished", 7: "on_hold"}
+ENGAGEMENT_PARENT_STATE = {0: "open", 1: "closed", 2: "on_hold"}
 REPORT_STATUS = {0: "pending", 1: "in_progress", 2: "finished", 3: "failed"}
 
 SeverityName = Literal["info", "low", "medium", "high", "critical"]
@@ -504,7 +505,15 @@ def _engagement(e: dict[str, Any] | None) -> dict[str, Any]:
     if not e:
         return {}
     out = render.snake_keys(e)
-    out["state"] = _label(ENGAGEMENT_STATE, e.get("state"))
+    custom = e.get("customStatus")
+    if isinstance(custom, dict) and custom.get("status"):
+        out["state"] = custom["status"]
+        cid = str(custom.get("id") or "")
+        out["custom_status_id"] = int(cid) if cid.isdigit() else cid or None
+    else:
+        out["state"] = _label(ENGAGEMENT_STATE, e.get("state"))
+    out.pop("custom_status", None)
+    out["parent_state"] = _label(ENGAGEMENT_PARENT_STATE, e.get("parentState"))
     assignees = e.get("assignees")
     if isinstance(assignees, list):
         out["assigned_to"] = [_user_name(u) for u in assignees if _user_name(u)]
@@ -952,14 +961,22 @@ EngagementStateName = Literal["new", "in_progress", "completed", "retest_request
 async def update_engagement(
     ctx: Context,
     engagement_id: Annotated[str, Field(description="Engagement UUID.")],
-    state: Annotated[EngagementStateName, Field(description="New state.")],
+    state: Annotated[Optional[EngagementStateName], Field(description=(
+        "New built-in state. Give this or custom_status_id, not both."))] = None,
+    custom_status_id: Annotated[Optional[int], Field(description=(
+        "Id of one of the organization's custom engagement statuses, as "
+        "`custom_status_id` on an engagement already in it. Give this or state, not both."))] = None,
 ) -> dict[str, Any]:
-    """Change an engagement's state (e.g. in_progress, completed, finished, on_hold)."""
+    """Change an engagement's state to a built-in state (e.g. in_progress, completed,
+    finished, on_hold) or to one of the organization's custom statuses."""
+    if (state is None) == (custom_status_id is None):
+        raise ToolError("Give exactly one of state or custom_status_id.")
     api = SESSION.api(ctx)
     variables: dict[str, Any] = {
         "org": api.profile.org_id,
         "id": engagement_id,
-        "state": _rev(ENGAGEMENT_STATE)[state],
+        "state": _rev(ENGAGEMENT_STATE)[state] if state is not None else None,
+        "customStatus": custom_status_id,
     }
     p = (await api.graphql(Q.UPDATE_ENGAGEMENT, variables,
                            op="updateEngagement"))["updateEngagement"] or {}
