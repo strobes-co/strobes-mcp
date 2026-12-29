@@ -98,6 +98,7 @@ Other commands: `strobes-mcp status` checks who you are and tests the connection
 | Group | Tools |
 |---|---|
 | Session | `strobes_whoami`, `strobes_login`, `strobes_login_status`, `strobes_use_profile`, `strobes_logout`, `strobes_reference` |
+| Custom fields | `list_custom_fields` |
 | Findings | `list_findings`, `get_finding`, `create_finding`, `update_findings`, `add_finding_comment`, `list_comments` |
 | Assets | `list_assets`, `get_asset`, `create_asset`, `update_assets` |
 | Engagements | `list_engagements`, `create_engagement`, `update_engagement`, `add_engagement_comment` |
@@ -118,10 +119,11 @@ How the tools are designed:
   changes actually applied. Strobes applies bulk updates in the background, or routes them
   to an approver when your org requires approval for state changes.
 - **Custom fields.** `create_*` and `update_*` for assets, findings and engagements take
-  `custom_fields={"slug": value}`. Updates merge into the existing values, and the result
-  lists any slug Strobes ignored. Clearing a field isn't supported by the API. Updating
-  findings and engagements needs a Strobes release with `bugBulkUpdateCustomFields` and
-  `fields` on `updateEngagement`.
+  `custom_fields={"slug": value}`; `list_custom_fields` shows the slugs, types and options.
+  Updates merge into the existing values, and the result
+  lists any slug Strobes ignored. Clearing a field isn't supported by the API. Listing
+  fields, and updating them on findings and engagements, needs a Strobes release with the
+  public `customFields` query and `bugBulkUpdateCustomFields` mutation.
 - **Annotations.** Every tool declares MCP annotations, so hosts can auto-approve reads
   and confirm `update_findings` / creates.
 - **Compact output.** Output is compact JSON, and long finding text is truncated.

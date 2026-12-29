@@ -88,6 +88,13 @@ query AllComments($org: UUID!, $bug: Int, $eng: UUID, $page: Int, $size: Int) {{
   }}
 }}"""
 
+CUSTOM_FIELDS = """
+query CustomFields($org: UUID!, $module: CustomFieldModule!) {
+  customFields(organizationId: $org, module: $module) {
+    slug name description fieldType options isRequired isEditable
+  }
+}"""
+
 # ------------------------------------------------------------------ mutations
 CREATE_ASSET = f"""
 mutation CreateAsset($org: UUID, $name: String, $type: Int, $url: String,

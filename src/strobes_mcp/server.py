@@ -58,8 +58,8 @@ query matches — check the match with `list_findings` / `list_assets` first and
 with the user.
 
 Custom fields: the create and update tools for assets, findings and engagements take
-`custom_fields` as {slug: value}. Slugs are org-specific; read them from `custom_fields`
-on an existing record, never guess. Updates merge: fields you don't send are kept.
+`custom_fields` as {slug: value}. Slugs are org-specific: call `list_custom_fields` first
+for the slugs, types and allowed options, never guess. Updates merge: fields you don't send are kept.
 
 Reports: pick a template with `list_report_templates`, then `generate_report` returns an
 `export_id`; poll `get_report` until status is finished and share its `download_url`.
@@ -81,8 +81,8 @@ Page = Annotated[int, Field(ge=1)]
 PageSize = Annotated[int, Field(ge=1, le=100)]
 CustomFields = Annotated[Optional[dict[str, Any]], Field(description=(
     "Custom-field values by slug, e.g. {\"risk_owner\": \"payments\", \"go_live\": "
-    "\"2027-01-31\"}. Slugs are org-specific: copy them from `custom_fields` on an existing "
-    "record. Choices take the option label, multiple choice a list, user fields a user id "
+    "\"2027-01-31\"}. Slugs are org-specific: get them, and the allowed options, "
+    "from list_custom_fields. Choices take the option label, multiple choice a list, user fields a user id "
     "or list of ids."))]
 
 
@@ -498,8 +498,8 @@ def _unsaved_fields(sent: dict[str, Any] | None, records: list[dict[str, Any]]) 
     if not missing:
         return {}
     return {"custom_fields_not_saved": missing,
-            "note": "Strobes ignored these fields. Check the slugs against `custom_fields` "
-                    "on an existing record; the field may not exist or be inactive."}
+            "note": "Strobes ignored these fields. Check them with list_custom_fields: "
+                    "the slug may be wrong, the field inactive, or the value not an option."}
 
 
 def _paged(key: str, rows: list[Any], node: dict[str, Any], page: int) -> dict[str, Any]:
@@ -663,6 +663,26 @@ async def strobes_reference() -> dict[str, Any]:
         "syntax": ("DjangoQL: = != > >= < <=, ~ (contains), !~, in (...), and/or, quoted "
                    "strings/dates, yes/no flags are strings (\"true\"), relations via dots."),
     }
+
+
+@tool(RO, "List custom fields")
+async def list_custom_fields(
+    ctx: Context,
+    object: Annotated[Literal["asset", "finding", "engagement"], Field(description=(
+        "Which object's custom fields to list."))],
+) -> dict[str, Any]:
+    """The custom fields this organization defines for assets, findings or engagements:
+    slug, name, type, allowed options and whether it's required. Call it before setting
+    `custom_fields`. Fields with `editable: false` are filled in by Strobes."""
+    api = SESSION.api(ctx)
+    rows = (await api.graphql(Q.CUSTOM_FIELDS, {"org": api.profile.org_id,
+                                                "module": object.upper()},
+                              op="customFields"))["customFields"] or []
+    fields = [render.compact({
+        "slug": f.get("slug"), "name": f.get("name"), "description": f.get("description"),
+        "type": f.get("fieldType"), "options": render.loads(f.get("options")),
+        "required": f.get("isRequired"), "editable": f.get("isEditable")}) for f in rows]
+    return {"object": object, "custom_fields": fields, "count": len(fields)}
 
 
 # --------------------------------------------------------------------------

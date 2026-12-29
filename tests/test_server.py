@@ -473,3 +473,19 @@ async def test_update_engagement_custom_fields(signed_in):
         {"message": "Unknown argument 'fields' on field 'Mutation.updateEngagement'."}]})}))
     res, text = await call("update_engagement", engagement_id=ORG, custom_fields={"go": True})
     assert res.isError and "older than strobes-mcp expects" in text
+
+
+@respx.mock
+async def test_list_custom_fields(signed_in):
+    seen = []
+    respx.post(GQL).mock(side_effect=gql_router({"customFields(": {"data": {"customFields": [
+        {"slug": "poc", "name": "PoC", "description": None, "fieldType": "Choice",
+         "options": ["Yes", "No"], "isRequired": True, "isEditable": True},
+        {"slug": "ai", "name": "AI", "fieldType": "AI", "options": [], "isRequired": False,
+         "isEditable": False}]}}}, seen))
+    _, out = await call("list_custom_fields", object="finding")
+    assert seen[0]["variables"] == {"org": ORG, "module": "FINDING"}
+    assert out == {"object": "finding", "count": 2, "custom_fields": [
+        {"slug": "poc", "name": "PoC", "type": "Choice", "options": ["Yes", "No"],
+         "required": True, "editable": True},
+        {"slug": "ai", "name": "AI", "type": "AI", "required": False, "editable": False}]}

@@ -51,8 +51,9 @@ Tools take and return names (`"accepted_risk"`, `"critical"`), not numbers.
 
 ### Custom fields
 All create and update tools for assets, findings and engagements take
-`custom_fields={"slug": value}`. Slugs are org-specific: read them from `custom_fields` on an
-existing record (`get_finding`, `get_asset`, `list_engagements`), never guess. Updates keep
+`custom_fields={"slug": value}`. Call `list_custom_fields(object)` first for the slugs,
+types, allowed options and required fields; never guess. If the server is too old for it, read
+slugs from `custom_fields` on an existing record. Updates keep
 fields you don't send. Fields can't be cleared. Tell the user about anything listed in
 `custom_fields_not_saved`. For findings, update custom fields and state/severity in separate
 calls.
