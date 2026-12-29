@@ -431,6 +431,41 @@ async def test_bulk_custom_field_update(signed_in, tool):
 
 
 @respx.mock
+@pytest.mark.parametrize("sent,held,flagged", [
+    ({"risk": 0}, {"risk": 5}, ["risk"]),                    # dropped: old value still there
+    ({"risk": 0}, {"risk": 0}, []),
+    ({"risk": "3"}, {"risk": 3}, []),                        # stored as a number
+    ({"env": "prod"}, {"env": "Prod"}, []),                  # option casing
+    ({"env": "prod"}, {"env": "Staging"}, ["env"]),
+    ({"teams": ["a", "typo"]}, {"teams": ["A"]}, ["teams"]),  # an option was dropped
+    ({"teams": "a,b"}, {"teams": ["A", "B"]}, []),
+    ({"teams": ["typo"]}, {}, ["teams"]),                    # wiped
+    ({"due": "01/02/2027"}, {"due": "2027-01-02"}, []),      # dates are reformatted
+    ({"live": "true"}, {"live": True}, []),
+    ({"owners": [7]}, {"owners": [{"id": 7, "email": "a@b.co"}]}, []),
+])
+async def test_bulk_custom_field_update_compares_saved_values(signed_in, sent, held, flagged):
+    match = {"data": {"allAssets": {"hasNext": False, "objects": [{"id": "1"}]}}}
+    root = "bulkUpdateAssetCustomFieldMutation"
+    respx.post(GQL).mock(side_effect=gql_router(
+        {f"{root}(": {"data": {root: {"asset": [{"id": "1", "fields": held}]}}},
+         "allAssets(": match}))
+    _, out = await call("update_assets", search_query="id = 1", custom_fields=sent)
+    assert out.get("custom_fields_not_saved", []) == flagged
+
+
+@respx.mock
+async def test_update_findings_reports_queued_with_match_count(signed_in):
+    root = "bugBulkUpdateCustomFields"
+    match = {"data": {"allBugs": {"hasNext": False, "objects": [{"id": "1"}]}}}
+    respx.post(GQL).mock(side_effect=gql_router(
+        {f"{root}(": {"data": {root: {"bugs": [], "matchedCount": 150, "queued": True}}},
+         "allBugs(": match}))
+    _, out = await call("update_findings", search_query="id > 0", custom_fields={"a": "b"})
+    assert (out["status"], out["matched"]) == ("queued", 150) and "applied" not in out
+
+
+@respx.mock
 @pytest.mark.parametrize("tool", UPDATE)
 async def test_bulk_custom_field_update_refuses_unsafe_input(signed_in, tool):
     listing, root, _ = UPDATE[tool]

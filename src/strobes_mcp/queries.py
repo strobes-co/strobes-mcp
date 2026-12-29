@@ -150,6 +150,8 @@ BUG_CUSTOM_FIELDS = f"""
 mutation BugCustomFields($org: UUID!, $q: String!, $fields: GenericScalar!) {{
   bugBulkUpdateCustomFields(organizationId: $org, searchQuery: $q, fields: $fields) {{
     bugs {{ {BUG_LIST} fields }}
+    matchedCount
+    queued
   }}
 }}"""
 

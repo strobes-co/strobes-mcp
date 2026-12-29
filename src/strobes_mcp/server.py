@@ -491,15 +491,48 @@ def _check_custom_fields(fields: dict[str, Any] | None) -> None:
                         "Leave them out, or clear them in the web app.")
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _was_saved(sent: Any, got: Any) -> bool:
+    """Whether a record's value is the one sent, allowing for how Strobes stores it:
+    option casing, numeric strings, booleans as text. Dates and user fields come back
+    in another shape, so those only need to be present."""
+    if got is None:
+        return False
+    if isinstance(got, bool):
+        return str(sent).strip().lower() == str(got).lower()
+    if (want := _number(sent)) is not None and (have := _number(got)) is not None:
+        return want == have
+    if isinstance(got, str) and isinstance(sent, str):
+        return bool(_ISO_DATE.fullmatch(got)) or sent.strip().lower() == got.strip().lower()
+    if isinstance(got, list) and all(isinstance(v, str) for v in got):
+        want_list = sent.split(",") if isinstance(sent, str) else sent
+        if isinstance(want_list, list) and all(isinstance(v, str) for v in want_list):
+            return {v.strip().lower() for v in want_list} == {v.strip().lower() for v in got}
+    return True
+
+
 def _unsaved_fields(sent: dict[str, Any] | None, records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Warn about slugs missing from a saved record: the API drops unknown ones silently."""
-    missing = [k for k in sent or {}
-               if any(k.strip() not in (r.get("custom_fields") or {}) for r in records)]
+    """Warn about values a saved record doesn't hold: the API can drop them silently."""
+    missing = [k for k, v in (sent or {}).items()
+               if not all(_was_saved(v, (r.get("custom_fields") or {}).get(k.strip()))
+                          for r in records)]
     if not missing:
         return {}
     return {"custom_fields_not_saved": missing,
-            "note": "Strobes ignored these fields. Check them with list_custom_fields: "
-                    "the slug may be wrong, the field inactive, or the value not an option."}
+            "note": "These fields don't hold the value sent; the record shows what they hold "
+                    "now. Check them with list_custom_fields: the slug may be wrong, the field "
+                    "inactive, or the value not an option."}
 
 
 def _paged(key: str, rows: list[Any], node: dict[str, Any], page: int) -> dict[str, Any]:
@@ -776,16 +809,19 @@ async def _match(api: StrobesAPI, document: str, root: str, noun: str, search_qu
                         "or pass allow_many=true after confirming with the user.")
 
 
-def _custom_fields_result(rows: list[dict[str, Any]], fields: dict[str, Any],
-                          list_tool: str) -> dict[str, Any]:
+def _custom_fields_result(rows: list[dict[str, Any]], fields: dict[str, Any], list_tool: str,
+                          payload: dict[str, Any] | None = None) -> dict[str, Any]:
     """Report a custom-field update. The API returns the saved records for up to 100
     matches, and nothing for larger ones, which it applies in the background."""
-    if not rows:
-        return {"status": "queued", "note": (
+    payload = payload or {}
+    if payload.get("queued") or not rows:
+        out: dict[str, Any] = {"status": "queued", "note": (
             "Too many matches to update at once: Strobes is applying this in the background. "
             f"Check a few records shortly (see {list_tool}).")}
-    out: dict[str, Any] = {"applied": len(rows), "updated": rows[:50],
-                           **_unsaved_fields(fields, rows)}
+        if payload.get("matchedCount") is not None:
+            out["matched"] = payload["matchedCount"]
+        return out
+    out = {"applied": len(rows), "updated": rows[:50], **_unsaved_fields(fields, rows)}
     if len(rows) > 50:
         out["truncated"] = True
     return out
@@ -949,7 +985,7 @@ async def update_findings(
         p = (await api.graphql(Q.BUG_CUSTOM_FIELDS, {
             "org": org, "q": search_query, "fields": custom_fields}, op=op))[op] or {}
         return _custom_fields_result([_finding(b) for b in p.get("bugs") or []], custom_fields,
-                                     "get_finding")
+                                     "get_finding", p)
     want_state = _code(FINDING_STATE, state)
     want_sev = _code(SEVERITY, severity)
     p = (await api.graphql(Q.BUG_BULK_UPDATE, {
