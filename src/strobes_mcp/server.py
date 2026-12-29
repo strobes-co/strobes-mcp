@@ -33,7 +33,7 @@ from .api import ENV_INCOMPLETE, NOT_SIGNED_IN, AuthError, StrobesAPI, StrobesEr
 from .config import (ConfigError, Profile, clear_login, list_profiles, resolve_profile,
                      set_current_profile)
 
-log = logging.getLogger("strobes_agents_mcp")
+log = logging.getLogger("strobes_mcp")
 _sleep = asyncio.sleep  # indirection so tests can fast-forward polling
 
 INSTRUCTIONS = """\
@@ -53,8 +53,13 @@ strings, relations use dots, no `like`. Codes: severity 1=info…5=critical; fin
 `severity` / `state` / `open_only` / `type` parameters over writing codes by hand;
 `strobes_reference` has every table and more examples.
 
-Changes are real: `update_findings` applies to EVERY finding its query matches —
-check the match with `list_findings` first and confirm with the user.
+Changes are real: `update_findings` and `update_assets` apply to EVERY record their
+query matches — check the match with `list_findings` / `list_assets` first and confirm
+with the user.
+
+Custom fields: the create and update tools for assets, findings and engagements take
+`custom_fields` as {slug: value}. Slugs are org-specific; read them from `custom_fields`
+on an existing record, never guess. Updates merge: fields you don't send are kept.
 
 Reports: pick a template with `list_report_templates`, then `generate_report` returns an
 `export_id`; poll `get_report` until status is finished and share its `download_url`.
@@ -74,6 +79,11 @@ SearchQuery = Annotated[Optional[str], Field(description=(
     "'asset.id = 12'. Omit for all."))]
 Page = Annotated[int, Field(ge=1)]
 PageSize = Annotated[int, Field(ge=1, le=100)]
+CustomFields = Annotated[Optional[dict[str, Any]], Field(description=(
+    "Custom-field values by slug, e.g. {\"risk_owner\": \"payments\", \"go_live\": "
+    "\"2027-01-31\"}. Slugs are org-specific: copy them from `custom_fields` on an existing "
+    "record. Choices take the option label, multiple choice a list, user fields a user id "
+    "or list of ids."))]
 
 
 # --------------------------------------------------------------------------
@@ -460,10 +470,52 @@ def _in(field: str, codes: list[int]) -> str:
     return f"{field} = {codes[0]}" if len(codes) == 1 else f"{field} in ({', '.join(map(str, codes))})"
 
 
+def _code(table: dict[int, str], name: str | None) -> int | None:
+    return None if name is None else _rev(table)[name]
+
+
+def _show_custom_fields(out: dict[str, Any]) -> None:
+    """The API calls custom-field values `fields`; tools call them `custom_fields`."""
+    out["custom_fields"] = out.pop("fields", None)
+
+
+def _check_custom_fields(fields: dict[str, Any] | None) -> None:
+    """Refuse input the API would silently ignore and still report as a success."""
+    if fields is None:
+        return
+    if not fields:
+        raise ToolError("custom_fields must have at least one field.")
+    empty = [k for k, v in fields.items() if v is None or v == "" or v == []]
+    if empty:
+        raise ToolError(f"Strobes can't clear custom fields through the API: {', '.join(empty)}. "
+                        "Leave them out, or clear them in the web app.")
+
+
+def _unsaved_fields(sent: dict[str, Any] | None, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Warn about slugs missing from a saved record: the API drops unknown ones silently."""
+    missing = [k for k in sent or {}
+               if any(k.strip() not in (r.get("custom_fields") or {}) for r in records)]
+    if not missing:
+        return {}
+    return {"custom_fields_not_saved": missing,
+            "note": "Strobes ignored these fields. Check the slugs against `custom_fields` "
+                    "on an existing record; the field may not exist or be inactive."}
+
+
+def _paged(key: str, rows: list[Any], node: dict[str, Any], page: int) -> dict[str, Any]:
+    out: dict[str, Any] = {key: rows, "count": len(rows), "page": page}
+    if node.get("totalCount") is not None:
+        out["total"] = node["totalCount"]
+    if node.get("hasNext"):
+        out["next_page"] = page + 1
+    return out
+
+
 def _asset(a: dict[str, Any] | None) -> dict[str, Any]:
     if not a:
         return {}
-    out = {k: v for k, v in render.snake_keys(a).items()}
+    out = render.snake_keys(a)
+    _show_custom_fields(out)
     out["type"] = _label(ASSET_TYPE, a.get("type"))
     if "sensitivity" in a:
         out["sensitivity"] = _label(SENSITIVITY, a.get("sensitivity"))
@@ -478,6 +530,7 @@ def _finding(b: dict[str, Any] | None) -> dict[str, Any]:
     if not b:
         return {}
     out = render.snake_keys(b)
+    _show_custom_fields(out)
     out["severity"] = _label(SEVERITY, b.get("severity"))
     out["state"] = _label(FINDING_STATE, b.get("state"))
     out["level"] = _label(FINDING_LEVEL, out.pop("bug_level", None))
@@ -505,6 +558,7 @@ def _engagement(e: dict[str, Any] | None) -> dict[str, Any]:
     if not e:
         return {}
     out = render.snake_keys(e)
+    _show_custom_fields(out)
     custom = e.get("customStatus")
     if isinstance(custom, dict) and custom.get("status"):
         out["state"] = custom["status"]
@@ -581,9 +635,8 @@ def _comment(c: dict[str, Any] | None) -> dict[str, Any]:
     if not c:
         return {}
     out = render.snake_keys(c)
-    by = out.pop("commented_by", None) or {}
-    out["by"] = by.get("email") or " ".join(filter(None, [by.get("first_name"),
-                                                          by.get("last_name")])) or None
+    out.pop("commented_by", None)
+    out["by"] = _user_name(c.get("commentedBy"))
     return render.compact(out)
 
 
@@ -633,11 +686,7 @@ async def list_assets(
     node = (await api.graphql(Q.ASSETS, {"org": api.profile.org_id, "q": q, "page": page,
                                          "size": page_size, "order": order_by},
                               op="allAssets"))["allAssets"] or {}
-    rows = [_asset(a) for a in node.get("objects") or []]
-    out: dict[str, Any] = {"assets": rows, "count": len(rows), "page": page}
-    if node.get("hasNext"):
-        out["next_page"] = page + 1
-    return out
+    return _paged("assets", [_asset(a) for a in node.get("objects") or []], node, page)
 
 
 @tool(RO, "Get an asset")
@@ -671,15 +720,76 @@ async def create_asset(
         "Exposure: 1=high (internet-facing), 2=medium, 3=low."))] = 2,
     tags: Annotated[Optional[list[str]], Field(description="Tag names.")] = None,
     cloud_type: Annotated[Optional[int], Field(description="Cloud provider type code.")] = None,
+    custom_fields: CustomFields = None,
 ) -> dict[str, Any]:
     """Create an asset in the organization."""
+    _check_custom_fields(custom_fields)
     api = SESSION.api(ctx)
     p = (await api.graphql(Q.CREATE_ASSET, {
         "org": api.profile.org_id, "name": name, "type": type, "url": url,
         "hostname": hostname, "ip": ipaddress, "sensitivity": sensitivity,
-        "exposed": exposure, "tags": tags, "cloudType": cloud_type},
+        "exposed": exposure, "tags": tags, "cloudType": cloud_type,
+        "customFields": custom_fields},
         op="createAsset"))["createAsset"] or {}
-    return {"created": _asset(p.get("asset"))}
+    asset = _asset(p.get("asset"))
+    return {"created": asset, **_unsaved_fields(custom_fields, [asset])}
+
+
+MAX_BULK = 200
+
+AllowMany = Annotated[bool, Field(description=(
+    f"Required when the query matches more than {MAX_BULK} records."))]
+
+
+async def _match(api: StrobesAPI, document: str, root: str, noun: str, search_query: str,
+                 allow_many: bool) -> None:
+    """Check what a bulk update would touch: refuse empty queries, no matches, and more
+    than MAX_BULK matches unless allowed."""
+    if not search_query.strip():
+        raise ToolError(f"search_query must not be empty (it would match every {noun[:-1]}).")
+    node = (await api.graphql(document, {"org": api.profile.org_id, "q": search_query,
+                                         "size": MAX_BULK}, op=root))[root] or {}
+    if not node.get("objects"):
+        raise ToolError(f"No {noun} match {search_query!r}; nothing changed.")
+    if node.get("hasNext") and not allow_many:
+        raise ToolError(f"{search_query!r} matches more than {MAX_BULK} {noun}. Narrow it, "
+                        "or pass allow_many=true after confirming with the user.")
+
+
+def _custom_fields_result(rows: list[dict[str, Any]], fields: dict[str, Any],
+                          list_tool: str) -> dict[str, Any]:
+    """Report a custom-field update. The API returns the saved records for up to 100
+    matches, and nothing for larger ones, which it applies in the background."""
+    if not rows:
+        return {"status": "queued", "note": (
+            "Too many matches to update at once: Strobes is applying this in the background. "
+            f"Check a few records shortly (see {list_tool}).")}
+    out: dict[str, Any] = {"applied": len(rows), "updated": rows[:50],
+                           **_unsaved_fields(fields, rows)}
+    if len(rows) > 50:
+        out["truncated"] = True
+    return out
+
+
+@tool(DESTRUCTIVE, "Update assets (custom fields)")
+async def update_assets(
+    ctx: Context,
+    search_query: Annotated[str, Field(description=(
+        "Which assets to change, ideally an exact set: 'id = 42', 'id in (1, 2, 3)'. "
+        "Every match is updated — check it with list_assets first."))],
+    custom_fields: CustomFields,
+    allow_many: AllowMany = False,
+) -> dict[str, Any]:
+    """Set custom-field values on every asset matching `search_query`. Other fields keep
+    their values. (The Strobes API can't edit an asset's built-in attributes.)"""
+    _check_custom_fields(custom_fields or {})
+    api = SESSION.api(ctx)
+    await _match(api, Q.ASSET_IDS, "allAssets", "assets", search_query, allow_many)
+    op = "bulkUpdateAssetCustomFieldMutation"
+    p = (await api.graphql(Q.ASSET_CUSTOM_FIELDS, {
+        "org": api.profile.org_id, "q": search_query, "fields": custom_fields}, op=op))[op] or {}
+    return _custom_fields_result([_asset(a) for a in p.get("asset") or []], custom_fields,
+                                 "get_asset")
 
 
 # --------------------------------------------------------------------------
@@ -687,9 +797,9 @@ async def create_asset(
 # --------------------------------------------------------------------------
 def _finding_query(search_query: str | None, severity: list[str] | None,
                    state: list[str] | None, open_only: bool) -> str | None:
-    sev = _in("severity", [_rev(SEVERITY)[s] for s in severity]) if severity else None
+    sev = _in("severity", [_code(SEVERITY, s) for s in severity]) if severity else None
     if state:
-        st = _in("state", [_rev(FINDING_STATE)[s] for s in state])
+        st = _in("state", [_code(FINDING_STATE, s) for s in state])
     elif open_only:
         st = "state in (0, 1)"
     else:
@@ -717,12 +827,9 @@ async def list_findings(
     node = (await api.graphql(Q.BUGS, {"org": api.profile.org_id, "q": q, "page": page,
                                        "size": page_size, "order": order_by},
                               op="allBugs"))["allBugs"] or {}
-    rows = [_finding(b) for b in node.get("objects") or []]
-    out: dict[str, Any] = {"findings": rows, "count": len(rows), "page": page}
+    out = _paged("findings", [_finding(b) for b in node.get("objects") or []], node, page)
     if q:
         out["query"] = q
-    if node.get("hasNext"):
-        out["next_page"] = page + 1
     return out
 
 
@@ -766,19 +873,17 @@ async def create_finding(
     details: Annotated[Optional[dict[str, Any]], Field(description=(
         "Level-specific details. Web findings need {\"affected_endpoints\": "
         "[\"https://host/path\"]} (plus optional request/response)."))] = None,
-    custom_fields: Annotated[Optional[dict[str, Any]], Field(description=(
-        "Org-specific custom fields, e.g. "
-        "{\"category\": \"Business Logic Testing\", \"new_repeat_obs\": \"New Observation\", "
-        "\"attributing_factor\": \"Coding Error\", \"short_recommendation\": \"…\"}."))] = None,
+    custom_fields: CustomFields = None,
 ) -> dict[str, Any]:
     """Report a new finding against one or more assets."""
-    lvl = _rev(FINDING_LEVEL)[level]
+    lvl = _code(FINDING_LEVEL, level)
     if lvl == 2 and not (details or {}).get("affected_endpoints"):
         raise ToolError("Web findings need details={'affected_endpoints': ['https://host/path']}.")
+    _check_custom_fields(custom_fields)
     api = SESSION.api(ctx)
     variables: dict[str, Any] = {
         "org": api.profile.org_id, "title": title, "description": description, "level": lvl,
-        "severity": _rev(SEVERITY)[severity] if severity else None, "assets": asset_ids,
+        "severity": _code(SEVERITY, severity), "assets": asset_ids,
         "mitigation": mitigation, "steps": steps_to_reproduce, "evidence": evidence,
         "cves": cve, "cwes": cwe, "tags": tags, "engagement": engagement_id,
         "cvssV3": cvss_v3,
@@ -789,13 +894,11 @@ async def create_finding(
     if details is not None:
         variables[LEVEL_FIELD[lvl]] = json.dumps(details)
     p = (await api.graphql(Q.BUG_CREATE, variables, op="bugCreate"))["bugCreate"] or {}
-    return {"created": _finding(p.get("bug"))}
+    finding = _finding(p.get("bug"))
+    return {"created": finding, **_unsaved_fields(custom_fields, [finding])}
 
 
-MAX_BULK = 200
-
-
-@tool(DESTRUCTIVE, "Update findings (state / severity)")
+@tool(DESTRUCTIVE, "Update findings (state / severity / custom fields)")
 async def update_findings(
     ctx: Context,
     search_query: Annotated[str, Field(description=(
@@ -803,30 +906,32 @@ async def update_findings(
         "Every match is updated — check it with list_findings first."))],
     state: Annotated[Optional[StateName], Field(description="New state.")] = None,
     severity: Annotated[Optional[SeverityName], Field(description="New severity.")] = None,
-    allow_many: Annotated[bool, Field(description=(
-        f"Required when the query matches more than {MAX_BULK} findings."))] = False,
+    custom_fields: CustomFields = None,
+    allow_many: AllowMany = False,
     confirm_seconds: Annotated[int, Field(ge=0, le=60, description=(
-        "Strobes applies bulk updates in the background; re-check for up to this long "
+        "Strobes applies state and severity updates in the background; re-check for up to this long "
         "and report which findings actually changed."))] = 10,
 ) -> dict[str, Any]:
-    """Change the state (e.g. resolved, accepted_risk, not_applicable) and/or
-    severity of every finding matching `search_query`."""
-    if state is None and severity is None:
-        raise ToolError("Give at least one of `state` or `severity`.")
-    if not search_query.strip():
-        raise ToolError("search_query must not be empty (it would match every finding).")
+    """Change the state (e.g. resolved, accepted_risk, not_applicable) and/or severity,
+    or set custom-field values, on every finding matching `search_query`. Update custom
+    fields in a separate call from state and severity."""
+    if state is None and severity is None and custom_fields is None:
+        raise ToolError("Give at least one of `state`, `severity` or `custom_fields`.")
+    if custom_fields is not None and (state is not None or severity is not None):
+        # two API calls: the second could match different findings, or fail half-way
+        raise ToolError("Update custom_fields in a separate call from state / severity.")
+    _check_custom_fields(custom_fields)
     api = SESSION.api(ctx)
     org = api.profile.org_id
-    probe = (await api.graphql(Q.BUG_IDS, {"org": org, "q": search_query, "size": MAX_BULK},
-                               op="allBugs"))["allBugs"] or {}
-    matched = len(probe.get("objects") or [])
-    if matched == 0:
-        raise ToolError(f"No findings match {search_query!r}; nothing changed.")
-    if probe.get("hasNext") and not allow_many:
-        raise ToolError(f"{search_query!r} matches more than {MAX_BULK} findings. Narrow it, "
-                        "or pass allow_many=true after confirming with the user.")
-    want_state = _rev(FINDING_STATE)[state] if state else None
-    want_sev = _rev(SEVERITY)[severity] if severity else None
+    await _match(api, Q.BUG_IDS, "allBugs", "findings", search_query, allow_many)
+    if custom_fields is not None:
+        op = "bugBulkUpdateCustomFields"
+        p = (await api.graphql(Q.BUG_CUSTOM_FIELDS, {
+            "org": org, "q": search_query, "fields": custom_fields}, op=op))[op] or {}
+        return _custom_fields_result([_finding(b) for b in p.get("bugs") or []], custom_fields,
+                                     "get_finding")
+    want_state = _code(FINDING_STATE, state)
+    want_sev = _code(SEVERITY, severity)
     p = (await api.graphql(Q.BUG_BULK_UPDATE, {
         "org": org, "q": search_query, "state": want_state, "severity": want_sev},
         op="bugBulkUpdate"))["bugBulkUpdate"] or {}
@@ -920,12 +1025,7 @@ async def list_engagements(
                                               "page": page, "size": page_size,
                                               "order": order_by},
                               op="allEngagements"))["allEngagements"] or {}
-    rows = [_engagement(e) for e in node.get("objects") or []]
-    out: dict[str, Any] = {"engagements": rows, "count": len(rows), "total": node.get("totalCount"),
-                           "page": page}
-    if node.get("hasNext"):
-        out["next_page"] = page + 1
-    return out
+    return _paged("engagements", [_engagement(e) for e in node.get("objects") or []], node, page)
 
 
 @tool(WRITE, "Create an engagement")
@@ -941,23 +1041,27 @@ async def create_engagement(
         "Per-service scope (assets / search queries), as in the web app."))] = None,
     executive_summary: Annotated[Optional[str], Field()] = None,
     plans: Annotated[int, Field(ge=1)] = 1,
+    custom_fields: CustomFields = None,
 ) -> dict[str, Any]:
     """Create an engagement (security assessment)."""
+    _check_custom_fields(custom_fields)
     api = SESSION.api(ctx)
     p = (await api.graphql(Q.CREATE_ENGAGEMENT, {
         "org": api.profile.org_id, "name": name, "scheduled": scheduled_date,
         "delivery": delivery_date, "services": subscribed_services, "plans": plans,
         "selfManaged": is_self_managed,
         "assessment": json.dumps(assessment_data) if assessment_data is not None else None,
-        "summary": executive_summary, "fields": "{}", "documents": []},
+        "summary": executive_summary, "fields": json.dumps(custom_fields or {}),
+        "documents": []},
         op="createEngagement"))["createEngagement"] or {}
-    return {"created": _engagement(p.get("engagement"))}
+    engagement = _engagement(p.get("engagement"))
+    return {"created": engagement, **_unsaved_fields(custom_fields, [engagement])}
 
 
 EngagementStateName = Literal["new", "in_progress", "completed", "retest_requested", "finished", "on_hold"]
 
 
-@tool(WRITE, "Update engagement state")
+@tool(WRITE, "Update an engagement (state / custom fields)")
 async def update_engagement(
     ctx: Context,
     engagement_id: Annotated[str, Field(description="Engagement UUID.")],
@@ -966,24 +1070,34 @@ async def update_engagement(
     custom_status_id: Annotated[Optional[int], Field(description=(
         "Id of one of the organization's custom engagement statuses, as "
         "`custom_status_id` on an engagement already in it. Give this or state, not both."))] = None,
+    custom_fields: CustomFields = None,
 ) -> dict[str, Any]:
-    """Change an engagement's state to a built-in state (e.g. in_progress, completed,
-    finished, on_hold) or to one of the organization's custom statuses."""
-    if (state is None) == (custom_status_id is None):
-        raise ToolError("Give exactly one of state or custom_status_id.")
+    """Change an engagement's state — to a built-in state (e.g. in_progress, completed,
+    finished, on_hold) or one of the organization's custom statuses — and/or set its
+    custom-field values."""
+    if state is not None and custom_status_id is not None:
+        raise ToolError("Give state or custom_status_id, not both.")
+    if state is None and custom_status_id is None and custom_fields is None:
+        raise ToolError("Give at least one of state, custom_status_id or custom_fields.")
+    _check_custom_fields(custom_fields)
     api = SESSION.api(ctx)
     variables: dict[str, Any] = {
         "org": api.profile.org_id,
         "id": engagement_id,
-        "state": _rev(ENGAGEMENT_STATE)[state] if state is not None else None,
+        "state": _code(ENGAGEMENT_STATE, state),
         "customStatus": custom_status_id,
     }
-    p = (await api.graphql(Q.UPDATE_ENGAGEMENT, variables,
+    document = Q.UPDATE_ENGAGEMENT
+    if custom_fields is not None:
+        document = Q.UPDATE_ENGAGEMENT_FIELDS
+        variables["fields"] = json.dumps(custom_fields)
+    p = (await api.graphql(document, variables,
                            op="updateEngagement"))["updateEngagement"] or {}
     eng = p.get("engagement")
     if isinstance(eng, list):
         eng = eng[0] if eng else None
-    return {"updated": _engagement(eng)}
+    engagement = _engagement(eng)
+    return {"updated": engagement, **_unsaved_fields(custom_fields, [engagement])}
 
 
 @tool(WRITE, "Comment on an engagement")

@@ -99,8 +99,8 @@ Other commands: `strobes-mcp status` checks who you are and tests the connection
 |---|---|
 | Session | `strobes_whoami`, `strobes_login`, `strobes_login_status`, `strobes_use_profile`, `strobes_logout`, `strobes_reference` |
 | Findings | `list_findings`, `get_finding`, `create_finding`, `update_findings`, `add_finding_comment`, `list_comments` |
-| Assets | `list_assets`, `get_asset`, `create_asset` |
-| Engagements | `list_engagements`, `create_engagement`, `add_engagement_comment` |
+| Assets | `list_assets`, `get_asset`, `create_asset`, `update_assets` |
+| Engagements | `list_engagements`, `create_engagement`, `update_engagement`, `add_engagement_comment` |
 | Reports | `list_report_templates`, `get_report_template`, `preview_report`, `generate_report`, `list_reports`, `get_report` |
 
 Prompts: `triage_findings(scope)` and `asset_risk_summary(asset)`.
@@ -117,6 +117,11 @@ How the tools are designed:
   anything. It refuses empty or >200 matches unless you allow it, and it reports which
   changes actually applied. Strobes applies bulk updates in the background, or routes them
   to an approver when your org requires approval for state changes.
+- **Custom fields.** `create_*` and `update_*` for assets, findings and engagements take
+  `custom_fields={"slug": value}`. Updates merge into the existing values, and the result
+  lists any slug Strobes ignored. Clearing a field isn't supported by the API. Updating
+  findings and engagements needs a Strobes release with `bugBulkUpdateCustomFields` and
+  `fields` on `updateEngagement`.
 - **Annotations.** Every tool declares MCP annotations, so hosts can auto-approve reads
   and confirm `update_findings` / creates.
 - **Compact output.** Output is compact JSON, and long finding text is truncated.

@@ -44,7 +44,18 @@ Tools take and return names (`"accepted_risk"`, `"critical"`), not numbers.
 - `create_finding(title, description, level, asset_ids, severity, ...)` — web findings need
   `details={"affected_endpoints": ["https://host/path"]}` (request/response optional).
 - `create_asset(name, type, url|hostname|ipaddress, sensitivity, exposure, tags)`.
+- `update_assets(search_query, custom_fields)` sets custom fields on **every** match; the
+  API can't edit an asset's other attributes. Same care as `update_findings`.
+- `update_engagement(engagement_id, state | custom_status_id, custom_fields)`.
 - `create_engagement(...)`, `add_finding_comment`, `add_engagement_comment`, `list_comments`.
+
+### Custom fields
+All create and update tools for assets, findings and engagements take
+`custom_fields={"slug": value}`. Slugs are org-specific: read them from `custom_fields` on an
+existing record (`get_finding`, `get_asset`, `list_engagements`), never guess. Updates keep
+fields you don't send. Fields can't be cleared. Tell the user about anything listed in
+`custom_fields_not_saved`. For findings, update custom fields and state/severity in separate
+calls.
 
 ## Reports
 - `list_report_templates()` lists built-in templates (ids <= 0, e.g. -7 Executive Summary)

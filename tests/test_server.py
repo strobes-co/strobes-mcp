@@ -42,7 +42,7 @@ async def test_tool_catalog():
     async with create_connected_server_and_client_session(server.mcp._mcp_server) as s:
         init_tools = (await s.list_tools()).tools
         names = {t.name for t in init_tools}
-        assert {"strobes_login", "list_findings", "get_finding", "update_findings",
+        assert {"strobes_login", "list_findings", "get_finding", "update_findings", "update_assets",
                 "create_engagement", "strobes_reference"} <= names
         for t in init_tools:
             assert t.annotations is not None and t.description, t.name
@@ -363,7 +363,113 @@ async def test_update_engagement_sets_custom_status_or_state(signed_in):
     assert out["updated"]["state"] == "Triage" and out["updated"]["custom_status_id"] == 11
     await call("update_engagement", engagement_id=ORG, state="on_hold")
     assert seen[-1]["variables"]["state"] == 7 and "customStatus" not in seen[-1]["variables"]
-    for args in ({}, {"state": "new", "custom_status_id": 11}):
+    assert all("$fields" not in b["query"] for b in seen)  # works on older servers
+    for args, message in (({}, "at least one"),
+                          ({"state": "new", "custom_status_id": 11}, "not both")):
         res, text = await call("update_engagement", engagement_id=ORG, **args)
-        assert res.isError and "exactly one" in text
+        assert res.isError and message in text
     assert len(seen) == 2
+
+
+# ---------------------------------------------------------------- custom fields
+CREATE = {
+    "create_asset": ("createAsset", "asset", {"name": "a", "type": 1}, "customFields"),
+    "create_finding": ("bugCreate", "bug", {"title": "t", "description": "d", "level": "code",
+                                            "asset_ids": [3]}, "customFields"),
+    "create_engagement": ("createEngagement", "engagement", {
+        "name": "e", "scheduled_date": "2027-01-01", "delivery_date": "2027-02-01",
+        "subscribed_services": ["agentic:web-app"]}, "fields"),
+}
+
+
+@respx.mock
+@pytest.mark.parametrize("tool", CREATE)
+async def test_create_sends_custom_fields_and_flags_ignored_slugs(signed_in, tool):
+    root, key, args, variable = CREATE[tool]
+    seen = []
+    # engagements return `fields` as a JSON string, the others as an object
+    saved = {"owner": "ana"}
+    saved = json.dumps(saved) if key == "engagement" else saved
+    respx.post(GQL).mock(side_effect=gql_router(
+        {f"{root}(": {"data": {root: {key: {"id": "1", "fields": saved}}}}}, seen))
+    _, out = await call(tool, **args, custom_fields={"owner": "ana", "typo": 1})
+    sent = seen[0]["variables"][variable]
+    assert (json.loads(sent) if isinstance(sent, str) else sent) == {"owner": "ana", "typo": 1}
+    assert out["created"]["custom_fields"] == {"owner": "ana"}
+    assert out["custom_fields_not_saved"] == ["typo"]
+
+    _, out = await call(tool, **args)
+    assert "custom_fields_not_saved" not in out
+
+
+UPDATE = {
+    "update_assets": ("allAssets", "bulkUpdateAssetCustomFieldMutation", "asset"),
+    "update_findings": ("allBugs", "bugBulkUpdateCustomFields", "bugs"),
+}
+
+
+@respx.mock
+@pytest.mark.parametrize("tool", UPDATE)
+async def test_bulk_custom_field_update(signed_in, tool):
+    listing, root, key = UPDATE[tool]
+    seen = []
+    rows = [{"id": "1", "fields": {"owner": "ana", "kept": "x"}}]
+    match = {"data": {listing: {"hasNext": False, "objects": [{"id": "1"}]}}}
+    route = respx.post(GQL)
+    route.mock(side_effect=gql_router(
+        {f"{root}(": {"data": {root: {key: rows}}}, f"{listing}(": match}, seen))
+    _, out = await call(tool, search_query="id = 1", custom_fields={"owner": "ana"})
+    assert seen[-1]["variables"] == {"org": ORG, "q": "id = 1", "fields": {"owner": "ana"}}
+    assert out["applied"] == 1 and "custom_fields_not_saved" not in out
+    assert out["updated"][0]["custom_fields"] == {"owner": "ana", "kept": "x"}
+
+    # large matches return no records: say queued, never claim they were applied
+    route.mock(side_effect=gql_router(
+        {f"{root}(": {"data": {root: {key: []}}}, f"{listing}(": match}))
+    _, out = await call(tool, search_query="id = 1", custom_fields={"owner": "ana"})
+    assert out["status"] == "queued" and "applied" not in out
+
+
+@respx.mock
+@pytest.mark.parametrize("tool", UPDATE)
+async def test_bulk_custom_field_update_refuses_unsafe_input(signed_in, tool):
+    listing, root, _ = UPDATE[tool]
+    seen = []
+    route = respx.post(GQL)
+    many = {"data": {listing: {"hasNext": True, "objects": [{"id": "1"}]}}}
+    none = {"data": {listing: {"objects": []}}}
+    for response, args, message in (
+            (many, {"search_query": "id > 0", "custom_fields": {"a": 1}}, "allow_many"),
+            (none, {"search_query": "id = 0", "custom_fields": {"a": 1}}, "nothing changed"),
+            (many, {"search_query": " ", "custom_fields": {"a": 1}}, "must not be empty"),
+            (many, {"search_query": "id = 1", "custom_fields": {}}, "at least one field"),
+            (many, {"search_query": "id = 1", "custom_fields": {"a": ""}}, "can't clear")):
+        route.mock(side_effect=gql_router({f"{listing}(": response}, seen))
+        res, text = await call(tool, **args)
+        assert res.isError and message in text, text
+    assert all(root not in b["query"] for b in seen)
+
+
+async def test_update_findings_keeps_custom_fields_separate(signed_in):
+    res, text = await call("update_findings", search_query="id = 1", state="resolved",
+                           custom_fields={"a": 1})
+    assert res.isError and "separate call" in text
+
+
+@respx.mock
+async def test_update_engagement_custom_fields(signed_in):
+    seen = []
+    route = respx.post(GQL)
+    route.mock(side_effect=gql_router({"updateEngagement(": {"data": {"updateEngagement": {
+        "engagement": [{"id": "e", "state": 2, "fields": '{"owner": "ana", "go": false}'}]}}}}, seen))
+    _, out = await call("update_engagement", engagement_id=ORG, state="in_progress",
+                        custom_fields={"go": False})
+    v = seen[0]["variables"]
+    assert v["state"] == 2 and json.loads(v["fields"]) == {"go": False}
+    assert out == {"updated": {"id": "e", "state": "in_progress",
+                               "custom_fields": {"owner": "ana", "go": False}}}
+
+    route.mock(side_effect=gql_router({"updateEngagement(": httpx.Response(400, json={"errors": [
+        {"message": "Unknown argument 'fields' on field 'Mutation.updateEngagement'."}]})}))
+    res, text = await call("update_engagement", engagement_id=ORG, custom_fields={"go": True})
+    assert res.isError and "older than strobes-mcp expects" in text

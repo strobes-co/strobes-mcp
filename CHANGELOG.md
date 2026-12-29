@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+- **Custom fields everywhere**: `create_asset` and `create_engagement` now take
+  `custom_fields`, like `create_finding`. New `update_assets`, and `custom_fields` on
+  `update_findings` and `update_engagement`. Updates merge into the existing values. Slugs
+  Strobes ignored are reported in `custom_fields_not_saved`. Updating findings and engagements
+  needs a Strobes release with `bugBulkUpdateCustomFields` and `fields` on `updateEngagement`.
+- Engagements return their custom fields. Custom-field values are now under `custom_fields`
+  in every result (`get_finding` and `get_asset` called them `fields`).
+- Queries an older Strobes server doesn't support now say so, instead of a raw HTTP 400.
+
 ## 1.2.0
 - **Custom engagement statuses**: engagements in an org-defined custom status now return
   its name as `state` and its `custom_status_id`, instead of a bare `0`; every engagement
