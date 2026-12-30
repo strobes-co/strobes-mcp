@@ -31,7 +31,7 @@ ENGAGEMENT = """
   isSelfManagedEngagement isAgenticAssessment engagementCompletion assessmentsCount
   assignees { email firstName lastName }
   createdBy { email firstName lastName }
-  created updated
+  created updated fields
 """
 COMMENT = "id comment internal created bugId engagementId commentedBy { email firstName lastName }"
 
@@ -88,6 +88,13 @@ query AllComments($org: UUID!, $bug: Int, $eng: UUID, $page: Int, $size: Int) {{
   }}
 }}"""
 
+CUSTOM_FIELDS = """
+query CustomFields($org: UUID!, $module: CustomFieldModule!) {
+  customFields(organizationId: $org, module: $module) {
+    slug name description fieldType options isRequired isEditable
+  }
+}"""
+
 # ------------------------------------------------------------------ mutations
 CREATE_ASSET = f"""
 mutation CreateAsset($org: UUID, $name: String, $type: Int, $url: String,
@@ -96,7 +103,22 @@ mutation CreateAsset($org: UUID, $name: String, $type: Int, $url: String,
   createAsset(organizationId: $org, name: $name, type: $type, url: $url,
       hostname: $hostname, ipaddress: $ip, sensitivity: $sensitivity, exposed: $exposed,
       tags: $tags, cloudType: $cloudType, customFields: $customFields) {{
-    asset {{ {ASSET_LIST} }}
+    asset {{ {ASSET_LIST} fields }}
+  }}
+}}"""
+
+ASSET_IDS = """
+query AssetIds($org: UUID, $q: String, $size: Int) {
+  allAssets(organizationId: $org, searchQuery: $q, page: 1, pageSize: $size) {
+    hasNext objects { id }
+  }
+}"""
+
+ASSET_CUSTOM_FIELDS = f"""
+mutation AssetCustomFields($org: UUID!, $q: String!, $fields: GenericScalar!) {{
+  bulkUpdateAssetCustomFieldMutation(organizationId: $org, searchQuery: $q,
+                                     fields: $fields) {{
+    asset {{ {ASSET_LIST} fields }}
   }}
 }}"""
 
@@ -113,7 +135,7 @@ mutation BugCreate($org: UUID!, $title: String!, $description: String!, $level: 
       cveList: $cves, cweList: $cwes, tags: $tags, engagementId: $engagement,
       web: $web, code: $code, mobile: $mobile, network: $network, cloud: $cloud,
       package: $package, cvssV3: $cvssV3, customFields: $customFields) {{
-    bug {{ {BUG_LIST} }}
+    bug {{ {BUG_LIST} fields }}
   }}
 }}"""
 
@@ -123,6 +145,15 @@ mutation BugBulkUpdate($org: UUID!, $q: String, $state: Int, $severity: Int) {
     bugs { id title state severity }
   }
 }"""
+
+BUG_CUSTOM_FIELDS = f"""
+mutation BugCustomFields($org: UUID!, $q: String!, $fields: GenericScalar!) {{
+  bugBulkUpdateCustomFields(organizationId: $org, searchQuery: $q, fields: $fields) {{
+    bugs {{ {BUG_LIST} fields }}
+    matchedCount
+    queued
+  }}
+}}"""
 
 ADD_BUG_COMMENT = f"""
 mutation AddBugComment($org: UUID!, $bug: Int!, $comment: String!, $internal: Boolean) {{
@@ -147,6 +178,17 @@ UPDATE_ENGAGEMENT = f"""
 mutation UpdateEngagement($org: UUID!, $id: UUID!, $state: Int, $customStatus: Int) {{
   updateEngagement(organizationId: $org, engagementId: $id, state: $state,
                    customStatus: $customStatus) {{
+    engagement {{ {ENGAGEMENT} }}
+  }}
+}}"""
+
+# Separate from UPDATE_ENGAGEMENT so status changes keep working on servers whose
+# updateEngagement has no `fields` argument yet.
+UPDATE_ENGAGEMENT_FIELDS = f"""
+mutation UpdateEngagementFields($org: UUID!, $id: UUID!, $state: Int, $customStatus: Int,
+    $fields: JSONString) {{
+  updateEngagement(organizationId: $org, engagementId: $id, state: $state,
+                   customStatus: $customStatus, fields: $fields) {{
     engagement {{ {ENGAGEMENT} }}
   }}
 }}"""

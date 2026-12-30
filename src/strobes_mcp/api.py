@@ -103,15 +103,18 @@ class StrobesAPI:
             raise self._auth_failure(r, mutation=op if is_mutation else None)
         if 300 <= r.status_code < 400:
             raise StrobesError(_redirect_msg(r, self.profile.graphql_url))
-        if r.status_code >= 400:
-            raise StrobesError(f"Strobes API error (HTTP {r.status_code}) for "
-                               f"{op or 'GraphQL request'}: {r.text[:300]}")
         try:
             body = r.json()
         except ValueError as e:
-            raise StrobesError(f"Strobes returned a non-JSON response for {op}: "
-                               f"{r.text[:200]}") from e
-        errors = body.get("errors") or []
+            if r.status_code < 400:
+                raise StrobesError(f"Strobes returned a non-JSON response for {op}: "
+                                   f"{r.text[:200]}") from e
+            body = None
+        errors = (body.get("errors") if isinstance(body, dict) else None) or []
+        # a query the server's schema rejects comes back as HTTP 400 with GraphQL errors
+        if r.status_code >= 400 and not (r.status_code == 400 and errors):
+            raise StrobesError(f"Strobes API error (HTTP {r.status_code}) for "
+                               f"{op or 'GraphQL request'}: {r.text[:300]}")
         if errors:
             # Never return partial data: a failed field often comes back as an
             # empty-looking wrapper (e.g. {"objects": null}), which would read as
